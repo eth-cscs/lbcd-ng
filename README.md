@@ -10,9 +10,67 @@ orphaned. It does not implement the original lbcd UDP protocol and is not a
 drop-in replacement for `lbcd`, `lbcdclient`, or `lbnamed`; its integration
 surface is the HTTP weight endpoint described below.
 
-This is an MVP. It deliberately uses Linux `/proc`, the Go standard library,
+The implementation deliberately uses Linux `/proc`, the Go standard library,
 and one YAML dependency. The collector interface makes additional load signals
 possible without coupling them to the HTTP server or weight calculation.
+
+## Installation
+
+Install `lbcd-ng` on every backend VM whose load should influence DNS
+selection. Release packages are available for Linux amd64 and arm64 from the
+[GitHub Releases](https://github.com/eth-cscs/lbcd-ng/releases) page.
+
+Set the version and architecture for the package you want to install. Replace
+`amd64` with `arm64` on an ARM VM:
+
+```sh
+VERSION=1.0.0-rc.1
+ARCH=amd64
+BASE_URL="https://github.com/eth-cscs/lbcd-ng/releases/download/v${VERSION}"
+```
+
+### Debian and Ubuntu
+
+```sh
+curl -LO "${BASE_URL}/lbcd-ng_${VERSION}_linux_${ARCH}.deb"
+curl -LO "${BASE_URL}/checksums.txt"
+sha256sum --ignore-missing --check checksums.txt
+sudo apt install "./lbcd-ng_${VERSION}_linux_${ARCH}.deb"
+```
+
+### openSUSE
+
+```sh
+curl -LO "${BASE_URL}/lbcd-ng_${VERSION}_linux_${ARCH}.rpm"
+curl -LO "${BASE_URL}/checksums.txt"
+sha256sum --ignore-missing --check checksums.txt
+sudo zypper install "./lbcd-ng_${VERSION}_linux_${ARCH}.rpm"
+```
+
+The same RPM can be installed with `dnf` on compatible RPM-based systems.
+
+### Configure and start
+
+Review `/etc/lbcd-ng/config.yaml`, especially `server.listen_address`, before
+starting the service. Bind it to a private or management address reachable by
+PowerDNS rather than exposing it publicly.
+
+```sh
+sudo systemctl enable --now lbcd-ng
+systemctl status lbcd-ng
+```
+
+CPU collection needs two samples. With the default configuration, wait at least
+five seconds and then verify all endpoints:
+
+```sh
+curl -i http://127.0.0.1:8080/weight
+curl -s http://127.0.0.1:8080/status
+curl -i http://127.0.0.1:8080/healthz
+```
+
+Package upgrades preserve a locally modified configuration file. Installing a
+new package does not automatically enable or restart the service.
 
 ## Behaviour
 
@@ -85,6 +143,20 @@ Set `listen_address` to a specific management address when the endpoint should
 not be reachable on every interface. Unknown YAML fields and invalid values are
 rejected at startup. `stale_after` must be greater than `interval`.
 
+## Security
+
+The HTTP API does not provide TLS or authentication. Treat it as an internal
+control-plane endpoint:
+
+- bind it to a private or management address;
+- allow port 8080 only from the PowerDNS hosts and administrative networks;
+- do not expose it directly to the public Internet; and
+- remember that `/status` reveals node load and collection errors.
+
+Use a reverse proxy or network-level encryption when traffic crosses an
+untrusted network. The packaged service runs as a dynamic unprivileged user and
+uses read-only system protections.
+
 ## HTTP API
 
 | Endpoint | Success | Startup or stale |
@@ -101,7 +173,17 @@ timestamps, critical state, consecutive failures, and the most recent error.
 The endpoint is intended for the HTTP lookup used by a Lua record with
 `pickselfweighted()`, but PowerDNS behaviour must be validated with the exact
 PowerDNS version, Lua script, and HTTP helper deployed in the target
-environment. In particular, test all of these cases:
+environment. `pickselfweighted()` was added in PowerDNS Authoritative 5.0.0.
+
+An illustrative two-node Lua A record is:
+
+```text
+service.example.org. 30 IN LUA A "pickselfweighted('http://service.example.org:8080/weight', {'192.0.2.10', '192.0.2.11'}, {timeout=1, byteslimit=32, httpcode=200})"
+```
+
+Replace the hostname, addresses, port, and TTL with values appropriate for your
+environment. Confirm the exact record syntax against your PowerDNS backend and
+version. In particular, test all of these cases:
 
 - a fresh positive integer;
 - a fresh zero caused by a critical threshold;
@@ -116,9 +198,19 @@ record, then confirm the observed answer distribution and failure mode in a
 staging environment. `lbcd-ng` reports node state; it does not itself make a
 traffic-draining guarantee.
 
+For cache-free testing, query the authoritative server directly and purge its
+packet cache between runs:
+
+```sh
+dig @192.0.2.53 service.example.org A +norecurse +noall +answer
+sudo pdns_control purge service.example.org.
+```
+
 ## Build and test
 
-Go 1.23 or newer is required.
+Go 1.27.4 or newer is required. The toolchain is declared in `go.mod` so that
+release binaries are not built with an unsupported or vulnerable standard
+library.
 
 ```sh
 go test ./...
@@ -176,5 +268,11 @@ sudo systemctl enable --now lbcd-ng
 systemctl status lbcd-ng
 ```
 
-The unit runs with a dynamic unprivileged user and read-only system
-protections. Reading `/proc/stat` and `/proc/meminfo` does not require root.
+The package reloads systemd metadata after installation or removal, but does not
+automatically enable or restart the service. The unit runs with a dynamic
+unprivileged user and read-only system protections. Reading `/proc/stat` and
+`/proc/meminfo` does not require root.
+
+## License
+
+`lbcd-ng` is licensed under the [BSD 3-Clause License](LICENSE).

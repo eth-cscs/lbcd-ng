@@ -40,6 +40,7 @@ nfpms:
     homepage: https://github.com/eth-cscs/lbcd-ng
     maintainer: CSCS
     description: Exposes node load as a cached integer weight for DNS selection.
+    license: BSD-3-Clause
     formats:
       - deb
       - rpm
@@ -50,9 +51,15 @@ nfpms:
         type: config|noreplace
       - src: packaging/systemd/lbcd-ng.service
         dst: /usr/lib/systemd/system/lbcd-ng.service
+      - src: LICENSE
+        dst: /usr/share/licenses/lbcd-ng/LICENSE
+    scripts:
+      postinstall: packaging/scripts/postinstall.sh
+      postremove: packaging/scripts/postremove.sh
 
 checksum:
   name_template: checksums.txt
 
 changelog:
-  disable: true
+  use: git
+  sort: asc
