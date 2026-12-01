@@ -149,6 +149,25 @@ Artifacts are written to `dist/`. Packages install:
 - `/etc/lbcd-ng/config.yaml` as a non-replacing config file
 - `/usr/lib/systemd/system/lbcd-ng.service`
 
+### Publishing a release
+
+The `Release` GitHub Actions workflow publishes a GitHub Release whenever a
+tag beginning with `v` is pushed. It runs the tests configured in GoReleaser,
+then uploads the tar archives, DEB packages, RPM packages, and checksum file for
+both supported architectures.
+
+Create releases only from a clean, tested commit:
+
+```sh
+git tag -a v0.2.0 -m "lbcd-ng v0.2.0"
+git push origin v0.2.0
+```
+
+The workflow uses GitHub's short-lived built-in token; no personal access token
+or repository secret is required. It can also be started manually from the
+Actions page with an existing `v*` tag. This is useful for `v0.1.0`, which was
+created before the workflow existed.
+
 Review the configuration before enabling the service:
 
 ```sh
