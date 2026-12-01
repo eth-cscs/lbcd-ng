@@ -63,3 +63,7 @@ checksum:
 changelog:
   use: git
   sort: asc
+
+release:
+  prerelease: auto
+  make_latest: "{{ if .Prerelease }}false{{ else }}true{{ end }}"
