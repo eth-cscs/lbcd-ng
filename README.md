@@ -1,0 +1,161 @@
+# lbcd-ng
+
+`lbcd-ng` is a small Linux agent that converts local CPU and memory load into
+an integer weight for a PowerDNS Lua record. Collection happens in the
+background; `GET /weight` only reads a cached snapshot.
+
+It is intended as a modern successor to the load-balancing role of the
+[original lbcd](https://www.eyrie.org/~eagle/software/lbcd/), which is now
+orphaned. It does not implement the original lbcd UDP protocol and is not a
+drop-in replacement for `lbcd`, `lbcdclient`, or `lbnamed`; its integration
+surface is the HTTP weight endpoint described below.
+
+This is an MVP. It deliberately uses Linux `/proc`, the Go standard library,
+and one YAML dependency. The collector interface makes additional load signals
+possible without coupling them to the HTTP server or weight calculation.
+
+## Behaviour
+
+Every collection interval, the agent:
+
+1. calculates CPU busy time from two aggregate `/proc/stat` samples;
+2. calculates memory use as `(MemTotal - MemAvailable) / MemTotal`;
+3. takes the configured weighted average of enabled collectors;
+4. applies exponential smoothing; and
+5. maps load `0..1` inversely onto `output.maximum..output.minimum`.
+
+The smoothing formula is:
+
+```text
+smoothed = alpha * current + (1 - alpha) * previous
+```
+
+The first complete sample is used directly. Collector weights do not need to
+sum to one; they are normalized by the calculator. If any raw metric is equal
+to or above its `critical_threshold`, the published weight is `0`. This bypass
+is intentionally based on the unsmoothed metric.
+
+### Startup and stale data
+
+CPU load requires a counter delta, so the first CPU read is a warm-up sample.
+With the default five-second interval, the first usable combined result is
+normally available about five seconds after startup.
+
+- Before the first complete result, `/weight` returns HTTP 503 with body `0`.
+- A failed collection keeps the last good cached weight while it remains
+  younger than `stale_after`; `/status` reports `degraded`.
+- Once the last good result is stale, `/weight` returns HTTP 503 with body `0`,
+  `/healthz` returns 503, and `/status` reports `stale`.
+- A critical threshold is a valid fresh result: `/weight` returns HTTP 200 with
+  body `0` and `/status` reports `critical`.
+
+The body of `/weight` is always a plain base-10 integer followed by a newline,
+including error responses. Consumers must still inspect HTTP status if their
+HTTP client exposes it.
+
+## Configuration
+
+The packaged default is installed at `/etc/lbcd-ng/config.yaml`:
+
+```yaml
+server:
+  listen_address: ":8080"
+
+agent:
+  interval: 5s
+  stale_after: 20s
+
+output:
+  minimum: 1
+  maximum: 100
+  smoothing_alpha: 0.3
+
+collectors:
+  cpu:
+    enabled: true
+    weight: 0.7
+    critical_threshold: 0.95
+  memory:
+    enabled: true
+    weight: 0.3
+    critical_threshold: 0.95
+```
+
+Set `listen_address` to a specific management address when the endpoint should
+not be reachable on every interface. Unknown YAML fields and invalid values are
+rejected at startup. `stale_after` must be greater than `interval`.
+
+## HTTP API
+
+| Endpoint | Success | Startup or stale |
+| --- | --- | --- |
+| `GET /weight` | `200`, cached integer | `503`, `0` |
+| `GET /healthz` | `200`, `ok` | `503`, `unhealthy` |
+| `GET /status` | `200`, JSON details | `200`, JSON state |
+
+`/status` includes raw metric values, current and smoothed aggregate load,
+timestamps, critical state, consecutive failures, and the most recent error.
+
+## PowerDNS integration: validate before production
+
+The endpoint is intended for the HTTP lookup used by a Lua record with
+`pickselfweighted()`, but PowerDNS behaviour must be validated with the exact
+PowerDNS version, Lua script, and HTTP helper deployed in the target
+environment. In particular, test all of these cases:
+
+- a fresh positive integer;
+- a fresh zero caused by a critical threshold;
+- HTTP 503 with an integer body during startup or staleness;
+- timeout, connection refusal, and malformed response; and
+- every candidate returning zero or failing at the same time.
+
+Do not assume that weight zero guarantees removal from traffic, or that a 503
+body is parsed. Those details may depend on the Lua HTTP code and PowerDNS
+selection semantics. Define explicit timeouts and fallback behaviour in the Lua
+record, then confirm the observed answer distribution and failure mode in a
+staging environment. `lbcd-ng` reports node state; it does not itself make a
+traffic-draining guarantee.
+
+## Build and test
+
+Go 1.23 or newer is required.
+
+```sh
+go test ./...
+go build -o lbcd-ng ./cmd/lbcd-ng
+./lbcd-ng -config configs/config.yaml
+```
+
+Then inspect the service locally:
+
+```sh
+curl -i http://127.0.0.1:8080/weight
+curl -s http://127.0.0.1:8080/status
+curl -i http://127.0.0.1:8080/healthz
+```
+
+## Packages and systemd
+
+[GoReleaser](https://goreleaser.com/) builds static Linux binaries for amd64
+and arm64. Its nFPM integration produces both DEB and RPM packages:
+
+```sh
+goreleaser release --snapshot --clean
+```
+
+Artifacts are written to `dist/`. Packages install:
+
+- `/usr/bin/lbcd-ng`
+- `/etc/lbcd-ng/config.yaml` as a non-replacing config file
+- `/usr/lib/systemd/system/lbcd-ng.service`
+
+Review the configuration before enabling the service:
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now lbcd-ng
+systemctl status lbcd-ng
+```
+
+The unit runs with a dynamic unprivileged user and read-only system
+protections. Reading `/proc/stat` and `/proc/meminfo` does not require root.

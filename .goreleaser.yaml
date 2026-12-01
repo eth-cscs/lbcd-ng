@@ -1,0 +1,58 @@
+version: 2
+
+project_name: lbcd-ng
+
+before:
+  hooks:
+    - go test ./...
+
+builds:
+  - id: lbcd-ng
+    main: ./cmd/lbcd-ng
+    binary: lbcd-ng
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - >-
+        -s -w
+        -X main.version={{.Version}}
+        -X main.commit={{.Commit}}
+        -X main.date={{.Date}}
+
+archives:
+  - id: archive
+    ids:
+      - lbcd-ng
+    formats:
+      - tar.gz
+
+nfpms:
+  - id: packages
+    ids:
+      - lbcd-ng
+    package_name: lbcd-ng
+    vendor: CSCS
+    homepage: https://github.com/eth-cscs/lbcd-ng
+    maintainer: CSCS
+    description: Exposes node load as a cached integer weight for DNS selection.
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    contents:
+      - src: configs/config.yaml
+        dst: /etc/lbcd-ng/config.yaml
+        type: config|noreplace
+      - src: packaging/systemd/lbcd-ng.service
+        dst: /usr/lib/systemd/system/lbcd-ng.service
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true

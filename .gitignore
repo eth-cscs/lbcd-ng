@@ -1,0 +1,4 @@
+/dist/
+/lbcd-ng
+*.deb
+*.rpm
