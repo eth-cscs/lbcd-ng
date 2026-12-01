@@ -24,7 +24,7 @@ Set the version and architecture for the package you want to install. Replace
 `amd64` with `arm64` on an ARM VM:
 
 ```sh
-VERSION=1.0.0-rc.1
+VERSION=1.0.0
 ARCH=amd64
 BASE_URL="https://github.com/eth-cscs/lbcd-ng/releases/download/v${VERSION}"
 ```
